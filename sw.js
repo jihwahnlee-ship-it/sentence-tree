@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sentence-tree-pwa-v6';
+const CACHE_NAME = 'sentence-tree-pwa-v7';
 const ASSETS = ['./', './index.html', './manifest.json', './apple-touch-icon.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', event => {
@@ -19,7 +19,7 @@ self.addEventListener('activate', event => {
     if (hadOldCache) {
       const clients = await self.clients.matchAll({ type: 'window' });
       for (const client of clients) {
-        client.postMessage({ type: 'SW_ACTIVATED_V6' });
+        client.postMessage({ type: 'SW_ACTIVATED_V7' });
         if ('navigate' in client) {
           try { await client.navigate(client.url); } catch (e) {}
         }
