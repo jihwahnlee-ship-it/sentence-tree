@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sentence-tree-pwa-v4';
+const CACHE_NAME = 'sentence-tree-pwa-v5';
 const ASSETS = ['./', './index.html', './manifest.json', './apple-touch-icon.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', event => {
