@@ -1,0 +1,23 @@
+{
+  "name": "English Sentence Tree",
+  "short_name": "SentenceTree",
+  "description": "개인용 영어 표현 누적 암기장 (1,724문장)",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#18191A",
+  "theme_color": "#26555D",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
