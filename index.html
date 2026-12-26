@@ -946,7 +946,7 @@ async function init() {
   } else {
     try {
       const sentences = await decodeEmbeddedDataset();
-      hydrateApp(sentences, mergeMeta(null, localMeta), '정제 DB 로드됨 (' + sentences.length.toLocaleString() + '문장 · 자동저장)');
+      hydrateApp(sentences, mergeMeta(null, localMeta), 'v6 · 🔀 랜덤출제 ON (' + sentences.length.toLocaleString() + '문장)');
     } catch (e) {
       document.getElementById('loading-text').textContent = '데이터 로드 오류: ' + e.message;
     }
@@ -1381,6 +1381,30 @@ function renderChaptersScreen() {
   document.getElementById('chapters-container').innerHTML = html;
 }
 
+function randInt(maxExclusive) {
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues && maxExclusive > 1) {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return buf[0] % maxExclusive;
+  }
+  return Math.floor(Math.random() * maxExclusive);
+}
+
+function shuffleArray(arr, avoidFirstId) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = randInt(i + 1);
+    const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+  }
+  // Never show the exact same lead card twice in a row on re-entry / manual reshuffle
+  const avoid = avoidFirstId || state.lastShownCardId;
+  if (a.length > 1 && avoid && a[0] && a[0].id === avoid) {
+    const swapIdx = 1 + randInt(a.length - 1);
+    const tmp = a[0]; a[0] = a[swapIdx]; a[swapIdx] = tmp;
+  }
+  return a;
+}
+
 function startChapter(chIdx) {
   const b = state.currentBook;
   const allItems = getBookSentences(b);
@@ -1391,17 +1415,26 @@ function startChapter(chIdx) {
   const ck = makeChapterKey(b.key, state.currentVolIdx, chIdx);
   const round = state.meta.rounds[ck] || 1;
   const savedSess = state.meta.sessions[ck];
+  const isRandom = state.meta.settings.randomOrder !== false;
 
-  // Resume saved mid-cycle progress if valid
-  if (savedSess && Array.isArray(savedSess.cycleQueueIds) && savedSess.cycleQueueIds.length > 0) {
-    const resumedCycle = savedSess.cycleQueueIds.map(id => state.byId[id]).filter(Boolean);
+  // Only resume if the user actually answered at least 1 card (or is in retry cycle > 1).
+  // Even on resume, ALWAYS reshuffle the remaining unseen cards so order is never frozen!
+  const hasRealProgress = savedSess &&
+    Array.isArray(savedSess.cycleQueueIds) &&
+    savedSess.cycleQueueIds.length > 0 &&
+    ((savedSess.cycleSeen || 0) > 0 || (savedSess.cycleNum || 1) > 1 || (savedSess.retryQueueIds && savedSess.retryQueueIds.length > 0));
+
+  if (hasRealProgress) {
+    let resumedCycle = savedSess.cycleQueueIds.map(id => state.byId[id]).filter(Boolean);
     const resumedRetry = (savedSess.retryQueueIds || []).map(id => state.byId[id]).filter(Boolean);
     if (resumedCycle.length > 0) {
-      const shouldAutoShuffleLegacy = !savedSess.shuffledV4 && state.meta.settings.randomOrder !== false;
+      if (isRandom) {
+        resumedCycle = shuffleArray(resumedCycle, state.lastShownCardId);
+      }
       launchStudy({
         title: `${b.label} ${chIdx + 1}장 ${round}회독`,
         chapterKey: ck,
-        cycleQueue: shouldAutoShuffleLegacy ? shuffleArray(resumedCycle) : resumedCycle,
+        cycleQueue: resumedCycle,
         retryQueue: resumedRetry,
         cycleNum: savedSess.cycleNum || 1,
         cycleTotal: savedSess.cycleTotal || (resumedCycle.length + (savedSess.cycleSeen || 0)),
@@ -1410,9 +1443,12 @@ function startChapter(chIdx) {
         returnScreen: 'screen-chapters',
         isResume: true,
       });
-      showToast(`이어하기: ${savedSess.cycleSeen}/${savedSess.cycleTotal}부터 계속합니다.`);
+      showToast(`🔀 이어하기 (${savedSess.cycleSeen}/${savedSess.cycleTotal}) · 남은 카드 랜덤 셔플됨`);
       return;
     }
+  } else if (savedSess) {
+    // Discard stale 0/N unstarted session so Smart Cumulative always recalculates & freshly shuffles!
+    delete state.meta.sessions[ck];
   }
 
   launchStudy({
@@ -1450,22 +1486,14 @@ function startVolumeWeakAndStar() {
   });
 }
 
-function shuffleArray(arr) {
-  const a = arr.slice();
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
-  }
-  return a;
-}
-
 function shuffleRemainingNow() {
   const st = state.study;
   if (!st.cycleQueue || st.cycleQueue.length <= 1) {
     showToast('섞을 남은 카드가 없어요.');
     return;
   }
-  st.cycleQueue = shuffleArray(st.cycleQueue);
+  const curId = st.cycleQueue[0] ? st.cycleQueue[0].id : null;
+  st.cycleQueue = shuffleArray(st.cycleQueue, curId);
   st.revealed = false;
   persistCurrentSession();
   saveLocalAndQueueRemote();
@@ -1476,7 +1504,7 @@ function shuffleRemainingNow() {
 function launchStudy(opts) {
   let initialCycle = (opts.cycleQueue || opts.queue || []).slice();
   if (!opts.isResume && !opts.preserveOrder && state.meta.settings.randomOrder !== false) {
-    initialCycle = shuffleArray(initialCycle);
+    initialCycle = shuffleArray(initialCycle, state.lastShownCardId);
   }
   state.study = {
     title: opts.title,
@@ -1498,7 +1526,9 @@ function launchStudy(opts) {
 function persistCurrentSession() {
   const st = state.study;
   if (!st.chapterKey) return;
-  if (!st.cycleQueue.length && !st.retryQueue.length) {
+  // Never freeze a 0-progress queue! Only persist once at least 1 card has been answered.
+  const started = (st.cycleSeen || 0) > 0 || (st.cycleNum || 1) > 1 || st.retryQueue.length > 0;
+  if (!started || (!st.cycleQueue.length && !st.retryQueue.length)) {
     delete state.meta.sessions[st.chapterKey];
   } else {
     state.meta.sessions[st.chapterKey] = {
@@ -1507,7 +1537,7 @@ function persistCurrentSession() {
       cycleNum: st.cycleNum,
       cycleTotal: st.cycleTotal,
       cycleSeen: st.cycleSeen,
-      shuffledV4: true,
+      shuffledV6: true,
     };
   }
 }
@@ -1552,6 +1582,7 @@ function renderStudyCard() {
   }
 
   const card = st.cycleQueue[0];
+  state.lastShownCardId = card.id;
   const mode = state.meta.settings.mode;
 
   const cycBadge = st.cycleNum > 1 ? ` · 복습 ${st.cycleNum - 1}차` : '';
@@ -2555,8 +2586,25 @@ function importBackupJson(ev) {
 }
 
 if ('serviceWorker' in navigator) {
+  let swRefreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swRefreshing) return;
+    swRefreshing = true;
+    window.location.reload();
+  });
+  navigator.serviceWorker.addEventListener('message', ev => {
+    if (ev.data && ev.data.type === 'SW_ACTIVATED_V6' && !swRefreshing) {
+      swRefreshing = true;
+      window.location.reload();
+    }
+  });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') reg.update().catch(() => {});
+      });
+    }).catch(() => {});
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(() => {});
     }
