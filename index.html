@@ -578,6 +578,7 @@
     <div class="study-controls">
       <button class="reveal-pill" id="btn-reveal" onclick="revealAnswer()">영어 정답 보기</button>
       <div class="info-row">
+        <button class="info-dot-btn" onclick="shuffleRemainingNow()">🔀 남은 카드 섞기</button>
         <button class="info-dot-btn" onclick="bumpCurrentFreq()">＋ 사용빈도 +1 누적</button>
       </div>
       <div class="action-row">
@@ -692,6 +693,13 @@
         </select>
       </div>
       <div class="setting-row">
+        <span>출제 순서</span>
+        <select class="setting-select" id="set-random" onchange="updateSetting('randomOrder', this.value === 'random')">
+          <option value="random">🔀 랜덤 셔플 출제 (기본)</option>
+          <option value="sequential">번호 순서대로 출제</option>
+        </select>
+      </div>
+      <div class="setting-row">
         <span>학습 방향</span>
         <select class="setting-select" id="set-mode" onchange="updateSetting('mode', this.value)">
           <option value="ko2en">한국어 → 영어 말하기</option>
@@ -796,6 +804,7 @@ function createDefaultMeta() {
     dailySeconds: {},
     settings: {
       mode: 'ko2en',
+      randomOrder: true,
       chapterMode: 'cumulative',
       repeatWrong: true,
       chapterStep: 50,
@@ -1365,16 +1374,18 @@ function startChapter(chIdx) {
     const resumedCycle = savedSess.cycleQueueIds.map(id => state.byId[id]).filter(Boolean);
     const resumedRetry = (savedSess.retryQueueIds || []).map(id => state.byId[id]).filter(Boolean);
     if (resumedCycle.length > 0) {
+      const shouldAutoShuffleLegacy = !savedSess.shuffledV4 && state.meta.settings.randomOrder !== false;
       launchStudy({
         title: `${b.label} ${chIdx + 1}장 ${round}회독`,
         chapterKey: ck,
-        cycleQueue: resumedCycle,
+        cycleQueue: shouldAutoShuffleLegacy ? shuffleArray(resumedCycle) : resumedCycle,
         retryQueue: resumedRetry,
         cycleNum: savedSess.cycleNum || 1,
         cycleTotal: savedSess.cycleTotal || (resumedCycle.length + (savedSess.cycleSeen || 0)),
         cycleSeen: savedSess.cycleSeen || 0,
         allItems: chCards,
         returnScreen: 'screen-chapters',
+        isResume: true,
       });
       showToast(`이어하기: ${savedSess.cycleSeen}/${savedSess.cycleTotal}부터 계속합니다.`);
       return;
@@ -1416,8 +1427,34 @@ function startVolumeWeakAndStar() {
   });
 }
 
+function shuffleArray(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+  }
+  return a;
+}
+
+function shuffleRemainingNow() {
+  const st = state.study;
+  if (!st.cycleQueue || st.cycleQueue.length <= 1) {
+    showToast('섞을 남은 카드가 없어요.');
+    return;
+  }
+  st.cycleQueue = shuffleArray(st.cycleQueue);
+  st.revealed = false;
+  persistCurrentSession();
+  saveLocalAndQueueRemote();
+  renderStudyCard();
+  showToast('🔀 남은 카드를 랜덤으로 다시 섞었어요!');
+}
+
 function launchStudy(opts) {
-  const initialCycle = (opts.cycleQueue || opts.queue || []).slice();
+  let initialCycle = (opts.cycleQueue || opts.queue || []).slice();
+  if (!opts.isResume && !opts.preserveOrder && state.meta.settings.randomOrder !== false) {
+    initialCycle = shuffleArray(initialCycle);
+  }
   state.study = {
     title: opts.title,
     chapterKey: opts.chapterKey || null,
@@ -1447,6 +1484,7 @@ function persistCurrentSession() {
       cycleNum: st.cycleNum,
       cycleTotal: st.cycleTotal,
       cycleSeen: st.cycleSeen,
+      shuffledV4: true,
     };
   }
 }
@@ -1466,7 +1504,7 @@ function renderStudyCard() {
   // Current cycle finished! Decide whether to start next retry cycle or complete round
   if (!st.cycleQueue.length) {
     if (state.meta.settings.repeatWrong && st.retryQueue.length > 0) {
-      st.cycleQueue = st.retryQueue.slice();
+      st.cycleQueue = state.meta.settings.randomOrder !== false ? shuffleArray(st.retryQueue) : st.retryQueue.slice();
       st.retryQueue = [];
       st.cycleNum += 1;
       st.cycleTotal = st.cycleQueue.length;
@@ -2213,8 +2251,11 @@ function renderListRows() {
 function jumpToCard(id) {
   const idx = state.listItems.findIndex(r => r.id === id);
   if (idx === -1) return;
-  const ordered = state.listItems.slice(idx).concat(state.listItems.slice(0, idx));
+  const clicked = state.listItems[idx];
+  const rest = state.listItems.filter((_, i) => i !== idx);
+  const ordered = [clicked].concat(state.meta.settings.randomOrder !== false ? shuffleArray(rest) : rest);
   launchStudy({
+    preserveOrder: true,
     title: document.getElementById('list-screen-title').textContent,
     chapterKey: null,
     cycleQueue: ordered,
@@ -2230,6 +2271,7 @@ function jumpToCard(id) {
 /* SETTINGS */
 function openSettings() {
   document.getElementById('set-chapmode').value = state.meta.settings.chapterMode || 'cumulative';
+  document.getElementById('set-random').value = state.meta.settings.randomOrder === false ? 'sequential' : 'random';
   document.getElementById('set-mode').value = state.meta.settings.mode || 'ko2en';
   document.getElementById('set-chapstep').value = String(state.meta.settings.chapterStep || 50);
   document.getElementById('set-theme').value = state.meta.settings.theme || 'dark';
